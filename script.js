@@ -2,27 +2,16 @@
 // Premium Weather Dashboard JavaScript Core
 // ==========================================
 
-// 1. API Configuration
-function getApiKey() {
-  let key = localStorage.getItem("openweather_api_key");
-  if (!key) {
-    key = prompt("Please enter your OpenWeatherMap API Key (it will be saved locally in your browser):");
-    if (key) {
-      key = key.trim();
-      localStorage.setItem("openweather_api_key", key);
-    }
-  }
-  return key || "";
-}
-
-const apiKey = getApiKey();
-const apiBaseUrl = "https://api.openweathermap.org/data/2.5/weather?units=metric";
+// 1. API Configuration - Free Open-Meteo API integration (No API keys required!)
+// Using Open-Meteo and Open-Meteo Geocoding API for zero-auth weather lookup
 
 // 2. Select HTML Elements
 const cityInput = document.getElementById("city-input");
 const searchBtn = document.getElementById("search-btn");
 const locationBtn = document.getElementById("location-btn");
 const unitToggle = document.getElementById("unit-toggle");
+const themeToggle = document.getElementById("theme-toggle");
+const shareBtn = document.getElementById("share-btn");
 
 const cityName = document.getElementById("city-name");
 const currentDate = document.getElementById("current-date");
@@ -62,7 +51,16 @@ let currentWeatherData = null;
 let currentAqiData = null;
 let currentForecastData = null;
 let currentUnit = localStorage.getItem("weatherUnit") || "C";
-let searchHistory = JSON.parse(localStorage.getItem("searchHistory")) || ["Navi Mumbai"];
+let currentDarkTheme = localStorage.getItem("darkTheme") || "disabled";
+
+// Read and migrate history strings to objects
+let rawHistory = JSON.parse(localStorage.getItem("searchHistory")) || ["Navi Mumbai"];
+let searchHistory = rawHistory.map(item => {
+  if (typeof item === "string") {
+    return { name: item, pinned: false };
+  }
+  return item;
+});
 
 // Pre-configured popular global cities for autocomplete
 const popularCities = [
@@ -76,8 +74,24 @@ let activeSuggestionIndex = -1;
 
 // 4. Initialize Application
 window.addEventListener("DOMContentLoaded", () => {
-  // Sync toggle checkbox state
+  // Register service worker for caching Open-Meteo responses
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("sw.js")
+      .then(() => console.log("Service Worker registered successfully"))
+      .catch((err) => console.error("Service Worker registration failed:", err));
+  }
+
+  // Sync toggle states
   unitToggle.checked = (currentUnit === "F");
+  if (themeToggle) {
+    themeToggle.checked = (currentDarkTheme === "enabled");
+    themeToggle.addEventListener("change", toggleDarkTheme);
+  }
+  applyDarkTheme();
+  
+  if (shareBtn) {
+    shareBtn.addEventListener("click", shareWeatherUrl);
+  }
   
   // Render search history tags
   renderHistoryTags();
@@ -102,9 +116,29 @@ window.addEventListener("DOMContentLoaded", () => {
   pressureCard.addEventListener("click", () => openDetailModal("pressure"));
   aqiCard.addEventListener("click", () => openDetailModal("aqi"));
   
-  // Fetch initial weather
-  const initialCity = searchHistory.length > 0 ? searchHistory[0] : "Navi Mumbai";
-  checkWeather(initialCity);
+  // Check for shared URL query parameters first, then fall back to geolocation or history
+  const urlParams = new URLSearchParams(window.location.search);
+  const urlCity = urlParams.get("city");
+  
+  if (urlCity) {
+    checkWeather(urlCity);
+  } else if (!localStorage.getItem("searchHistory") && navigator.geolocation) {
+    cityName.textContent = "Detecting location...";
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        const lat = position.coords.latitude;
+        const lon = position.coords.longitude;
+        checkWeatherByCoords(lat, lon);
+      },
+      (error) => {
+        checkWeather("Navi Mumbai");
+      },
+      { timeout: 5000 }
+    );
+  } else {
+    const initialCity = searchHistory.length > 0 ? searchHistory[0].name : "Navi Mumbai";
+    checkWeather(initialCity);
+  }
   
   // Initialize Lucide Icons
   if (typeof lucide !== "undefined") {
@@ -115,6 +149,17 @@ window.addEventListener("DOMContentLoaded", () => {
 // 5. Autocomplete / Suggestions System
 
 // Render suggestions list in UI
+// Debounce utility
+function debounce(func, delay = 250) {
+  let timeoutId;
+  return function (...args) {
+    clearTimeout(timeoutId);
+    timeoutId = setTimeout(() => {
+      func.apply(this, args);
+    }, delay);
+  };
+}
+
 function showSuggestions(query) {
   const cleanQuery = query.toLowerCase().trim();
   suggestionsDropdown.innerHTML = "";
@@ -126,17 +171,17 @@ function showSuggestions(query) {
       return;
     }
     
-    searchHistory.forEach(city => {
-      const div = createSuggestionItem(city, "history");
+    searchHistory.forEach(item => {
+      const div = createSuggestionItem(item.name, "history");
       suggestionsDropdown.appendChild(div);
     });
   } else {
     const allMatches = new Set();
     
     // Check history matches first
-    searchHistory.forEach(city => {
-      if (city.toLowerCase().includes(cleanQuery)) {
-        allMatches.add(city);
+    searchHistory.forEach(item => {
+      if (item.name.toLowerCase().includes(cleanQuery)) {
+        allMatches.add(item.name);
       }
     });
     
@@ -153,7 +198,8 @@ function showSuggestions(query) {
     }
 
     allMatches.forEach(city => {
-      const type = searchHistory.includes(city) ? "history" : "map-pin";
+      const isHist = searchHistory.some(h => h.name.toLowerCase() === city.toLowerCase());
+      const type = isHist ? "history" : "map-pin";
       const div = createSuggestionItem(city, type);
       suggestionsDropdown.appendChild(div);
     });
@@ -226,7 +272,7 @@ function updateActiveSuggestion(items) {
 }
 
 // Suggestion event listeners
-cityInput.addEventListener("input", (e) => showSuggestions(e.target.value));
+cityInput.addEventListener("input", debounce((e) => showSuggestions(e.target.value), 250));
 cityInput.addEventListener("focus", (e) => showSuggestions(e.target.value));
 cityInput.addEventListener("blur", () => {
   setTimeout(() => {
@@ -240,11 +286,16 @@ function saveSearch(city) {
   if (!city) return;
   const formattedCity = city.trim();
   
-  // Remove duplicates case-insensitively
-  searchHistory = searchHistory.filter(item => item.toLowerCase() !== formattedCity.toLowerCase());
+  // Find if it was already pinned
+  const existingIndex = searchHistory.findIndex(item => item.name.toLowerCase() === formattedCity.toLowerCase());
+  let wasPinned = false;
+  if (existingIndex !== -1) {
+    wasPinned = searchHistory[existingIndex].pinned;
+    searchHistory.splice(existingIndex, 1);
+  }
   
   // Add to front of history list
-  searchHistory.unshift(formattedCity);
+  searchHistory.unshift({ name: formattedCity, pinned: wasPinned });
   
   if (searchHistory.length > 8) {
     searchHistory.pop();
@@ -264,18 +315,44 @@ function renderHistoryTags() {
   
   clearHistoryBtn.classList.remove("hidden");
   
-  searchHistory.forEach(city => {
+  // Sort history: pinned items first
+  const sortedHistory = [...searchHistory].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
+  
+  sortedHistory.forEach(item => {
     const tag = document.createElement("span");
     tag.className = "history-tag";
-    tag.innerHTML = `${city}`;
+    tag.innerHTML = `
+      <span class="tag-name">${item.name}</span>
+      <button class="pin-tag-btn ${item.pinned ? 'pinned' : ''}" title="${item.pinned ? 'Unpin location' : 'Pin location'}">
+        <i data-lucide="pin"></i>
+      </button>
+    `;
     
-    tag.addEventListener("click", () => {
-      cityInput.value = city;
-      checkWeather(city);
+    tag.querySelector(".tag-name").addEventListener("click", () => {
+      cityInput.value = item.name;
+      checkWeather(item.name);
+    });
+    
+    tag.querySelector(".pin-tag-btn").addEventListener("click", (e) => {
+      e.stopPropagation();
+      togglePinCity(item.name);
     });
     
     historyTags.appendChild(tag);
   });
+  
+  if (typeof lucide !== "undefined") {
+    lucide.createIcons();
+  }
+}
+
+function togglePinCity(cityNameStr) {
+  const idx = searchHistory.findIndex(item => item.name.toLowerCase() === cityNameStr.toLowerCase());
+  if (idx !== -1) {
+    searchHistory[idx].pinned = !searchHistory[idx].pinned;
+    localStorage.setItem("searchHistory", JSON.stringify(searchHistory));
+    renderHistoryTags();
+  }
 }
 
 clearHistoryBtn.addEventListener("click", () => {
@@ -286,48 +363,120 @@ clearHistoryBtn.addEventListener("click", () => {
 
 // 7. Weather Fetching Service with Subqueries
 
+// Helper to translate Open-Meteo weather code to OpenWeatherMap schema
+function translateWmoCode(code, isDay) {
+  const suffix = isDay ? "d" : "n";
+  const mapping = {
+    0: { id: 800, main: "Clear", description: "clear sky", icon: `01${suffix}` },
+    1: { id: 801, main: "Clear", description: "mainly clear", icon: `01${suffix}` },
+    2: { id: 802, main: "Clouds", description: "partly cloudy", icon: `02${suffix}` },
+    3: { id: 803, main: "Clouds", description: "cloudy", icon: `03${suffix}` },
+    4: { id: 804, main: "Clouds", description: "overcast", icon: `04${suffix}` },
+    45: { id: 741, main: "Fog", description: "fog", icon: `50${suffix}` },
+    48: { id: 741, main: "Fog", description: "depositing rime fog", icon: `50${suffix}` },
+    51: { id: 300, main: "Drizzle", description: "light drizzle", icon: `09${suffix}` },
+    53: { id: 301, main: "Drizzle", description: "moderate drizzle", icon: `09${suffix}` },
+    55: { id: 302, main: "Drizzle", description: "dense drizzle", icon: `09${suffix}` },
+    56: { id: 311, main: "Drizzle", description: "light freezing drizzle", icon: `09${suffix}` },
+    57: { id: 312, main: "Drizzle", description: "dense freezing drizzle", icon: `09${suffix}` },
+    61: { id: 500, main: "Rain", description: "slight rain", icon: `10${suffix}` },
+    63: { id: 501, main: "Rain", description: "moderate rain", icon: `10${suffix}` },
+    65: { id: 502, main: "Rain", description: "heavy rain", icon: `10${suffix}` },
+    66: { id: 511, main: "Rain", description: "light freezing rain", icon: `13${suffix}` },
+    67: { id: 511, main: "Rain", description: "heavy freezing rain", icon: `13${suffix}` },
+    71: { id: 600, main: "Snow", description: "slight snow fall", icon: `13${suffix}` },
+    73: { id: 601, main: "Snow", description: "moderate snow fall", icon: `13${suffix}` },
+    75: { id: 602, main: "Snow", description: "heavy snow fall", icon: `13${suffix}` },
+    77: { id: 611, main: "Snow", description: "snow grains", icon: `13${suffix}` },
+    80: { id: 520, main: "Rain", description: "slight rain showers", icon: `09${suffix}` },
+    81: { id: 521, main: "Rain", description: "moderate rain showers", icon: `09${suffix}` },
+    82: { id: 522, main: "Rain", description: "violent rain showers", icon: `09${suffix}` },
+    85: { id: 620, main: "Snow", description: "slight snow showers", icon: `13${suffix}` },
+    86: { id: 621, main: "Snow", description: "heavy snow showers", icon: `13${suffix}` },
+    95: { id: 200, main: "Thunderstorm", description: "thunderstorm", icon: `11${suffix}` },
+    96: { id: 201, main: "Thunderstorm", description: "thunderstorm with slight hail", icon: `11${suffix}` },
+    99: { id: 202, main: "Thunderstorm", description: "thunderstorm with heavy hail", icon: `11${suffix}` }
+  };
+  return mapping[code] || { id: 803, main: "Clouds", description: "cloudy", icon: `03${suffix}` };
+}
+
 async function checkWeather(city) {
   hideError();
-  if (!apiKey) {
-    showError("API Key is missing. Please reload the page to enter your OpenWeatherMap API Key.");
-    return;
+  startSkeletonLoading();
+  try {
+    const geocodeUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=en`;
+    const geoResponse = await fetch(geocodeUrl);
+    if (!geoResponse.ok) {
+      showError();
+      return;
+    }
+    const geoData = await geoResponse.json();
+    if (!geoData.results || geoData.results.length === 0) {
+      showError("Location not found. Please check spelling.");
+      return;
+    }
+    const location = geoData.results[0];
+    await fetchWeatherDataFromOpenMeteo(location.latitude, location.longitude, location.name, location.country_code);
+  } catch (error) {
+    console.error("Geocoding failed:", error);
+    showError("Connection error. Please try again.");
   }
-  const url = `${apiBaseUrl}&q=${encodeURIComponent(city)}&appid=${apiKey}`;
-  await fetchWeatherData(url);
 }
 
 async function checkWeatherByCoords(lat, lon) {
   hideError();
-  if (!apiKey) {
-    showError("API Key is missing. Please reload the page to enter your OpenWeatherMap API Key.");
-    return;
+  startSkeletonLoading();
+  try {
+    await fetchWeatherDataFromOpenMeteo(lat, lon, "Current Location", "LOC");
+  } catch (error) {
+    console.error("Fetch by coords failed:", error);
+    showError("Connection error. Please try again.");
   }
-  const url = `${apiBaseUrl}&lat=${lat}&lon=${lon}&appid=${apiKey}`;
-  await fetchWeatherData(url);
 }
 
-async function fetchWeatherData(url) {
+async function fetchWeatherDataFromOpenMeteo(lat, lon, cityNameResolved, countryCodeResolved) {
   try {
-    const response = await fetch(url);
+    const weatherUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m,weather_code,is_day&daily=sunrise,sunset,temperature_2m_max,temperature_2m_min,moon_phase&timezone=auto`;
+    const response = await fetch(weatherUrl);
     if (!response.ok) {
-      if (response.status === 401) {
-        localStorage.removeItem("openweather_api_key");
-        showError("Invalid API Key. Clearing saved key. Please reload page and check your key.");
-      } else {
-        showError();
-      }
+      showError();
       return;
     }
     
-    const data = await response.json();
-    currentWeatherData = data;
+    const rawData = await response.json();
+    const translatedWeather = translateWmoCode(rawData.current.weather_code, rawData.current.is_day === 1);
     
-    // Save to local storage history tags
-    saveSearch(data.name);
+    const sunriseEpoch = Math.floor(Date.parse(rawData.daily.sunrise[0]) / 1000) || 0;
+    const sunsetEpoch = Math.floor(Date.parse(rawData.daily.sunset[0]) / 1000) || 0;
     
-    // Fetch parallel subqueries for AQI and Forecast using resolved coords
-    const lat = data.coord.lat;
-    const lon = data.coord.lon;
+    currentWeatherData = {
+      name: cityNameResolved,
+      coord: { lat, lon },
+      sys: {
+        country: countryCodeResolved || "IN",
+        sunrise: sunriseEpoch,
+        sunset: sunsetEpoch
+      },
+      main: {
+        temp: rawData.current.temperature_2m,
+        feels_like: rawData.current.apparent_temperature,
+        temp_min: rawData.daily.temperature_2m_min[0],
+        temp_max: rawData.daily.temperature_2m_max[0],
+        humidity: rawData.current.relative_humidity_2m,
+        pressure: Math.round(rawData.current.pressure_msl)
+      },
+      wind: {
+        speed: rawData.current.wind_speed_10m / 3.6, // convert km/h to m/s
+        deg: rawData.current.wind_direction_10m,
+        gust: rawData.current.wind_gusts_10m / 3.6
+      },
+      weather: [translatedWeather],
+      visibility: 10000,
+      timezone: rawData.utc_offset_seconds || 19800,
+      moon_phase: rawData.daily.moon_phase || []
+    };
+    
+    saveSearch(cityNameResolved);
     
     await Promise.all([
       fetchAqiData(lat, lon),
@@ -336,26 +485,45 @@ async function fetchWeatherData(url) {
       console.error("Subquery parallel fetch failed:", err);
     });
 
-    // Render final states
     renderWeather();
     
-    // If details modal is open, refresh its content in case unit changed
     if (!detailsModal.classList.contains("hidden")) {
       refreshModalContent();
     }
   } catch (error) {
-    console.error("Error fetching data:", error);
-    showError("Network connection error. Please try again later.");
+    console.error("Error fetching weather:", error);
+    showError("Network connection error. Please try again.");
   }
 }
 
 // Fetch Air Quality Index Data
 async function fetchAqiData(lat, lon) {
   try {
-    const url = `https://api.openweathermap.org/data/2.5/air_pollution?lat=${lat}&lon=${lon}&appid=${apiKey}`;
+    const url = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat}&longitude=${lon}&current=us_aqi,pm2_5,pm10,carbon_monoxide,nitrogen_dioxide,sulphur_dioxide,ozone`;
     const response = await fetch(url);
     if (response.ok) {
-      currentAqiData = await response.json();
+      const data = await response.json();
+      const current = data.current;
+      
+      let aqiLevel = 1;
+      if (current.us_aqi > 200) aqiLevel = 5;
+      else if (current.us_aqi > 150) aqiLevel = 4;
+      else if (current.us_aqi > 100) aqiLevel = 3;
+      else if (current.us_aqi > 50) aqiLevel = 2;
+      
+      currentAqiData = {
+        list: [{
+          main: { aqi: aqiLevel },
+          components: {
+            pm2_5: current.pm2_5 || 0,
+            pm10: current.pm10 || 0,
+            no2: current.nitrogen_dioxide || 0,
+            o3: current.ozone || 0,
+            co: current.carbon_monoxide || 0,
+            so2: current.sulphur_dioxide || 0
+          }
+        }]
+      };
     } else {
       currentAqiData = null;
     }
@@ -368,10 +536,32 @@ async function fetchAqiData(lat, lon) {
 // Fetch Forecast Data
 async function fetchForecastData(lat, lon) {
   try {
-    const url = `https://api.openweathermap.org/data/2.5/forecast?units=metric&lat=${lat}&lon=${lon}&appid=${apiKey}`;
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&hourly=temperature_2m,apparent_temperature,precipitation_probability,precipitation,uv_index,pressure_msl,shortwave_radiation,weather_code&timezone=auto`;
     const response = await fetch(url);
     if (response.ok) {
-      currentForecastData = await response.json();
+      const data = await response.json();
+      const hourly = data.hourly;
+      
+      const listMapped = [];
+      for (let i = 0; i < 48; i += 3) {
+        if (hourly.time[i] && hourly.temperature_2m[i] !== undefined) {
+          listMapped.push({
+            dt: Math.floor(Date.parse(hourly.time[i]) / 1000),
+            main: {
+              temp: hourly.temperature_2m[i]
+            },
+            precipitation_probability: hourly.precipitation_probability ? (hourly.precipitation_probability[i] || 0) : 0,
+            precipitation: hourly.precipitation ? (hourly.precipitation[i] || 0) : 0,
+            uv_index: hourly.uv_index ? (hourly.uv_index[i] || 0) : 0,
+            weather_code: hourly.weather_code ? (hourly.weather_code[i] || 0) : 0
+          });
+        }
+      }
+      
+      currentForecastData = {
+        list: listMapped,
+        hourly: hourly
+      };
     } else {
       currentForecastData = null;
     }
@@ -391,9 +581,33 @@ function renderWeather() {
   cityName.textContent = `${data.name}, ${data.sys.country}`;
   currentDate.textContent = formatDate();
   weatherDescription.textContent = data.weather[0].description;
+
+  const isCelsius = (currentUnit === "C");
+  const tempUnitStr = isCelsius ? "C" : "F";
+  const windKmh = data.wind.speed * 3.6;
+  const rh = data.main.humidity;
+  const tempC = data.main.temp;
+  
+  const windChill = calculateWindChill(tempC, windKmh);
+  const heatIndex = calculateHeatIndex(tempC, rh);
+  const tipLineEl = document.getElementById("weather-tip-line");
+  
+  if (tipLineEl) {
+    if (windChill !== null) {
+      const dispWindChill = isCelsius ? Math.round(windChill) : Math.round(windChill * 9/5 + 32);
+      tipLineEl.innerHTML = `<i data-lucide="info" style="width: 14px; height: 14px; margin-right: 4px;"></i> Wind chill feels like ${dispWindChill}°${tempUnitStr}`;
+      tipLineEl.classList.remove("hidden");
+    } else if (heatIndex !== null) {
+      const dispHeatIndex = isCelsius ? Math.round(heatIndex) : Math.round(heatIndex * 9/5 + 32);
+      tipLineEl.innerHTML = `<i data-lucide="info" style="width: 14px; height: 14px; margin-right: 4px;"></i> Heat index feels like ${dispHeatIndex}°${tempUnitStr}`;
+      tipLineEl.classList.remove("hidden");
+    } else {
+      tipLineEl.innerHTML = "";
+      tipLineEl.classList.add("hidden");
+    }
+  }
   
   // Temperature Unit Values Calculations
-  const isCelsius = (currentUnit === "C");
   const tempCelsius = data.main.temp;
   const feelsLikeCelsius = data.main.feels_like;
   const minCelsius = data.main.temp_min;
@@ -408,6 +622,55 @@ function renderWeather() {
   temperature.textContent = dispTemp;
   feelsLike.textContent = `${dispFeels}°`;
   tempMinMax.textContent = `${dispMin}° / ${dispMax}°`;
+  
+  // Day-/night-temperature difference bar
+  const tempDiff = maxCelsius - minCelsius;
+  const swingBar = document.getElementById("temp-swing-bar");
+  const swingValue = document.getElementById("temp-swing-value");
+  if (swingBar && swingValue) {
+    const dispDiff = isCelsius ? Math.round(tempDiff) : Math.round(tempDiff * 9/5);
+    swingValue.textContent = `Swing: ${dispDiff}°`;
+    
+    const isLarge = tempDiff >= 8;
+    if (isLarge) {
+      swingBar.classList.add("swing-large");
+    } else {
+      swingBar.classList.remove("swing-large");
+    }
+    const pct = Math.max(10, Math.min(100, Math.round((tempDiff / 15) * 100)));
+    swingBar.style.width = `${pct}%`;
+  }
+  
+  // Calculate Fire Danger Index
+  const speedMps = data.wind.speed;
+  const fireDangerVal = tempC * (100 - rh) * speedMps / 1000;
+  let fireLevel = "Low";
+  let fireColor = "#2ecc71";
+  let firePct = 20;
+  
+  if (fireDangerVal >= 2.5) {
+    fireLevel = "High";
+    fireColor = "#e74c3c";
+    firePct = 100;
+  } else if (fireDangerVal >= 1.0) {
+    fireLevel = "Medium";
+    fireColor = "#e67e22";
+    firePct = 60;
+  }
+  
+  const fireLabel = document.getElementById("fire-risk-label");
+  const fireBarFill = document.getElementById("fire-risk-bar-fill");
+  if (fireLabel && fireBarFill) {
+    fireLabel.textContent = `Fire Danger: ${fireLevel}`;
+    fireBarFill.style.width = `${firePct}%`;
+    fireBarFill.style.backgroundColor = fireColor;
+  }
+  
+  // Accessibility: ARIA screen reader alert updates
+  const srAlert = document.getElementById("sr-weather-alert");
+  if (srAlert) {
+    srAlert.textContent = `Weather updated for ${data.name}, ${data.sys.country}. Temperature is ${dispTemp} degrees. Conditions are ${data.weather[0].description}. Relative humidity is ${data.main.humidity} percent. Wind speed is ${Math.round(windKmh)} kilometers per hour. Fire danger index is ${fireLevel}.`;
+  }
   
   // Standard non-temperature metrics
   humidity.textContent = `${data.main.humidity}%`;
@@ -451,8 +714,12 @@ function renderWeather() {
   // Render Air Quality Index
   renderAqi();
 
-  // Render Hourly SVG Forecast Chart
-  renderForecastChart();
+  // Render Hourly SVG Forecast Chart (deferred until window load if not completed)
+  if (document.readyState === "complete") {
+    renderForecastChart();
+  } else {
+    window.addEventListener("load", () => renderForecastChart(), { once: true });
+  }
 
   // Render Sunrise Sunset Progress Arc
   renderSunriseSunset();
@@ -461,6 +728,8 @@ function renderWeather() {
   if (typeof lucide !== "undefined") {
     lucide.createIcons();
   }
+  
+  stopSkeletonLoading();
 }
 
 // Helper: Get Lucide Icon Key from OpenWeather ID
@@ -637,10 +906,11 @@ function renderAqi() {
   aqiIndicatorDot.style.left = `${pct}%`;
 }
 
-// B. Hourly Forecast SVG Line Graph Drawing
 function renderForecastChart() {
   const forecastAreaPath = document.getElementById("forecast-area-path");
   const forecastLinePath = document.getElementById("forecast-line-path");
+  const forecastUvPath = document.getElementById("forecast-uv-path");
+  const forecastPrecipPath = document.getElementById("forecast-precip-path");
   const forecastPointsGroup = document.getElementById("forecast-points-group");
   
   if (!currentForecastData || !currentForecastData.list || currentForecastData.list.length === 0) {
@@ -648,7 +918,7 @@ function renderForecastChart() {
   }
   
   const isCelsius = (currentUnit === "C");
-  const points = currentForecastData.list.slice(0, 8); 
+  const points = currentForecastData.list.slice(0, 16); 
   
   const temps = points.map(item => {
     const c = item.main.temp;
@@ -665,13 +935,22 @@ function renderForecastChart() {
   const paddingTop = 30;
   
   const coords = points.map((item, index) => {
-    const x = paddingLeft + (index * (width / 7));
+    const x = paddingLeft + (index * (width / (points.length - 1)));
     const t = temps[index];
     const y = paddingTop + (height - ((t - minTemp) / tempRange) * height);
     const offset = currentWeatherData.timezone;
     const timeStr = formatForecastTime(item.dt, offset);
     
     return { x, y, temp: Math.round(t), timeStr };
+  });
+  
+  // Plot UV index (0 to 10 scale)
+  const uvs = points.map(item => item.uv_index || 0);
+  const uvCoords = points.map((item, index) => {
+    const x = paddingLeft + (index * (width / (points.length - 1)));
+    const uvVal = uvs[index];
+    const y = paddingTop + (height - (Math.min(10, uvVal) / 10) * height);
+    return { x, y, uv: uvVal };
   });
   
   let dLine = `M ${coords[0].x} ${coords[0].y}`;
@@ -685,14 +964,70 @@ function renderForecastChart() {
   }
   dArea += ` L ${coords[coords.length - 1].x} 130 L ${coords[0].x} 130 Z`;
   
+  let dUvLine = `M ${uvCoords[0].x} ${uvCoords[0].y}`;
+  for (let i = 1; i < uvCoords.length; i++) {
+    dUvLine += ` L ${uvCoords[i].x} ${uvCoords[i].y}`;
+  }
+  
   forecastLinePath.setAttribute("d", dLine);
   forecastAreaPath.setAttribute("d", dArea);
+  if (forecastUvPath) {
+    forecastUvPath.setAttribute("d", dUvLine);
+  }
+  
+  // Render low-opacity precipitation area overlay when raining/drizzling
+  const rainCodes = [51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82, 95, 96, 99];
+  const isRaining = points.some(item => rainCodes.includes(item.weather_code) || (item.precipitation && item.precipitation > 0));
+  
+  if (forecastPrecipPath) {
+    if (isRaining) {
+      const precips = points.map(item => item.precipitation || 0);
+      const maxPrecip = Math.max(...precips, 2.0);
+      
+      let dPrecip = `M ${coords[0].x} 130`;
+      coords.forEach((pt, index) => {
+        const pVal = precips[index];
+        const y = paddingTop + (height - (pVal / maxPrecip) * height);
+        dPrecip += ` L ${pt.x} ${y}`;
+      });
+      dPrecip += ` L ${coords[coords.length - 1].x} 130 Z`;
+      forecastPrecipPath.setAttribute("d", dPrecip);
+    } else {
+      forecastPrecipPath.setAttribute("d", "");
+    }
+  }
   
   let html = "";
-  coords.forEach((pt) => {
+  coords.forEach((pt, index) => {
+    const prob = points[index].precipitation_probability || 0;
+    const amt = points[index].precipitation || 0;
+    const uvVal = uvCoords[index].uv;
+    const uvY = uvCoords[index].y;
+    
+    // Draw Temp Points
     html += `<circle cx="${pt.x}" cy="${pt.y}" r="4" fill="var(--text-primary)" stroke="var(--accent-color)" stroke-width="2" />`;
-    html += `<text x="${pt.x}" y="${pt.y - 10}" text-anchor="middle" fill="var(--text-primary)" font-size="11" font-weight="700">${pt.temp}°</text>`;
-    html += `<text x="${pt.x}" y="150" text-anchor="middle" fill="var(--text-secondary)" font-size="10" font-weight="500">${pt.timeStr}</text>`;
+    
+    // Show labels on alternate points to prevent visual overlap
+    if (index % 2 === 0 || points.length <= 8) {
+      html += `<text x="${pt.x}" y="${pt.y - 10}" text-anchor="middle" fill="var(--text-primary)" font-size="11" font-weight="700">${pt.temp}°</text>`;
+      
+      // Render Precipitation Info
+      let precipText = "";
+      if (prob > 0 || amt > 0) {
+        precipText = `🌧️${prob}%` + (amt > 0 ? ` (${amt.toFixed(1)}mm)` : "");
+        html += `<text x="${pt.x}" y="${pt.y + 15}" text-anchor="middle" fill="#3498db" font-size="8.5" font-weight="700">${precipText}</text>`;
+      }
+      
+      // Draw UV Labels
+      if (uvVal > 0) {
+        html += `<text x="${pt.x}" y="${uvY - 8}" text-anchor="middle" fill="#e67e22" font-size="8.5" font-weight="700">UV ${uvVal.toFixed(1)}</text>`;
+      }
+      
+      html += `<text x="${pt.x}" y="150" text-anchor="middle" fill="var(--text-secondary)" font-size="10" font-weight="500">${pt.timeStr}</text>`;
+    }
+    
+    // Draw UV point
+    html += `<circle cx="${pt.x}" cy="${uvY}" r="3" fill="var(--text-primary)" stroke="#e67e22" stroke-width="1.5" />`;
   });
   
   forecastPointsGroup.innerHTML = html;
@@ -768,6 +1103,113 @@ function renderSunriseSunset() {
     const mins = Math.floor((secondsToSunrise % 3600) / 60);
     sunStatusLabel.textContent = `Sunrise in ${hrs}h ${mins}m`;
   }
+
+  // --- Daylight Portion & Illuminance Calculations ---
+  const daylightDurationPercentLabel = document.getElementById("daylight-duration-percent");
+  const sunIlluminanceValLabel = document.getElementById("sun-illuminance-val");
+  
+  if (daylightDurationPercentLabel && sunIlluminanceValLabel) {
+    const daylightDurationSeconds = sunset - sunrise;
+    const daylightPct = Math.round((daylightDurationSeconds / 86400) * 100);
+    daylightDurationPercentLabel.textContent = `${daylightPct}%`;
+    
+    let illuminanceLux = 0;
+    if (isDay && currentForecastData && currentForecastData.hourly && currentForecastData.hourly.shortwave_radiation) {
+      const hourlyTimes = currentForecastData.hourly.time;
+      const hourlyRadiation = currentForecastData.hourly.shortwave_radiation;
+      
+      const nowMs = Date.now();
+      let closestIndex = 0;
+      let minTimeDiff = Infinity;
+      for (let i = 0; i < hourlyTimes.length; i++) {
+        const itemTimeMs = Date.parse(hourlyTimes[i]);
+        const diff = Math.abs(itemTimeMs - nowMs);
+        if (diff < minTimeDiff) {
+          minTimeDiff = diff;
+          closestIndex = i;
+        }
+      }
+      
+      const currentRad = hourlyRadiation[closestIndex] || 0;
+      illuminanceLux = Math.round(currentRad * 120);
+    }
+    sunIlluminanceValLabel.textContent = `${illuminanceLux.toLocaleString()} lux`;
+  }
+  
+  // --- Moon Phase Calculations ---
+  const moonPhaseNameEl = document.getElementById("moon-phase-name");
+  const nextMoonPhaseEl = document.getElementById("next-moon-phase");
+  const moonPhaseIconEl = document.getElementById("moon-phase-icon");
+  
+  if (data.moon_phase && data.moon_phase.length > 0 && moonPhaseNameEl && nextMoonPhaseEl) {
+    const todayPhase = data.moon_phase[0]; // value from 0.0 to 1.0
+    
+    // Determine today's phase name and icon
+    let phaseName = "New Moon";
+    let iconName = "moon";
+    
+    if (todayPhase < 0.02 || todayPhase > 0.98) {
+      phaseName = "New Moon";
+      iconName = "moon";
+    } else if (todayPhase >= 0.02 && todayPhase < 0.23) {
+      phaseName = "Waxing Crescent";
+      iconName = "moon";
+    } else if (todayPhase >= 0.23 && todayPhase <= 0.27) {
+      phaseName = "First Quarter";
+      iconName = "moon";
+    } else if (todayPhase > 0.27 && todayPhase < 0.48) {
+      phaseName = "Waxing Gibbous";
+      iconName = "moon";
+    } else if (todayPhase >= 0.48 && todayPhase <= 0.52) {
+      phaseName = "Full Moon";
+      iconName = "moon-star";
+    } else if (todayPhase > 0.52 && todayPhase < 0.73) {
+      phaseName = "Waning Gibbous";
+      iconName = "moon";
+    } else if (todayPhase >= 0.73 && todayPhase <= 0.77) {
+      phaseName = "Last Quarter";
+      iconName = "moon";
+    } else {
+      phaseName = "Waning Crescent";
+      iconName = "moon";
+    }
+    
+    moonPhaseNameEl.textContent = phaseName;
+    if (moonPhaseIconEl) {
+      moonPhaseIconEl.setAttribute("data-lucide", iconName);
+    }
+    
+    // Find next primary target phase
+    const targets = [
+      { name: "New Moon", val: 0.0 },
+      { name: "First Quarter", val: 0.25 },
+      { name: "Full Moon", val: 0.50 },
+      { name: "Last Quarter", val: 0.75 },
+      { name: "New Moon", val: 1.0 }
+    ];
+    
+    let nextTarget = targets[0];
+    if (todayPhase < 0.25) nextTarget = targets[1];
+    else if (todayPhase < 0.50) nextTarget = targets[2];
+    else if (todayPhase < 0.75) nextTarget = targets[3];
+    else nextTarget = targets[4];
+    
+    let targetDayIndex = 1;
+    let minDiff = Infinity;
+    for (let i = 1; i < data.moon_phase.length; i++) {
+      let diff = Math.abs(data.moon_phase[i] - nextTarget.val);
+      if (nextTarget.val === 1.0) {
+        diff = Math.min(diff, Math.abs(data.moon_phase[i] - 0.0));
+      }
+      if (diff < minDiff) {
+        minDiff = diff;
+        targetDayIndex = i;
+      }
+    }
+    
+    const daysWord = targetDayIndex === 1 ? "tomorrow" : `in ${targetDayIndex} days`;
+    nextMoonPhaseEl.textContent = `${nextTarget.name} ${daysWord}`;
+  }
 }
 
 // D. Severe weather alerts checker
@@ -790,6 +1232,22 @@ function renderSevereAlerts() {
     alerts.push(`Extreme Heat Warning: Temperatures hitting ${Math.round(tempC)}°C.`);
   } else if (tempC < -5) {
     alerts.push(`Extreme Cold Warning: Temperatures drop to ${Math.round(tempC)}°C.`);
+  }
+  
+  // Daily forecast min/max extremes check (thresholds > 38°C or < 2°C)
+  if (currentForecastData && currentForecastData.hourly && currentForecastData.hourly.temperature_2m) {
+    const todayTemps = currentForecastData.hourly.temperature_2m.slice(0, 24);
+    if (todayTemps.length > 0) {
+      const todayMax = Math.max(...todayTemps);
+      const todayMin = Math.min(...todayTemps);
+      
+      if (todayMax > 38) {
+        alerts.push(`Extreme High Temperature Alert: Expected high of ${Math.round(todayMax)}°C today.`);
+      }
+      if (todayMin < 2) {
+        alerts.push(`Extreme Low Temperature Alert: Expected low of ${Math.round(todayMin)}°C today.`);
+      }
+    }
   }
   
   const id = data.weather[0].id;
@@ -833,9 +1291,103 @@ function formatDate() {
   return today.toLocaleDateString('en-US', options);
 }
 
+// Wind Chill Calculation (Temp <= 10C and Wind >= 4.8 km/h)
+function calculateWindChill(tempC, windKmh) {
+  if (tempC > 10 || windKmh < 4.8) return null;
+  return 13.12 + 0.6215 * tempC - 11.37 * Math.pow(windKmh, 0.16) + 0.3965 * tempC * Math.pow(windKmh, 0.16);
+}
+
+// Heat Index Calculation (Temp >= 27C)
+function calculateHeatIndex(tempC, rh) {
+  if (tempC < 27) return null;
+  const T = tempC * 9/5 + 32;
+  let hi = 0.5 * (T + 61.0 + ((T - 68.0) * 1.2) + (rh * 0.094));
+  if (hi >= 80) {
+    const c1 = -42.379, c2 = 2.04901523, c3 = 10.14333127, c4 = -0.22475541;
+    const c5 = -0.00683783, c6 = -0.05481717, c7 = 0.00122874, c8 = 0.00085282, c9 = -0.00000199;
+    hi = c1 + c2*T + c3*rh + c4*T*rh + c5*T*T + c6*rh*rh + c7*T*T*rh + c8*T*rh*rh + c9*T*T*rh*rh;
+  }
+  return (hi - 32) * 5/9; // return Celsius
+}
+
+// Skeleton Helpers
+function startSkeletonLoading() {
+  const skeletons = document.querySelectorAll(".skeleton");
+  skeletons.forEach(el => el.classList.remove("loaded"));
+}
+
+function stopSkeletonLoading() {
+  const skeletons = document.querySelectorAll(".skeleton");
+  skeletons.forEach(el => el.classList.add("loaded"));
+}
+
+// Dark Mode Preference
+function toggleDarkTheme(e) {
+  currentDarkTheme = e.target.checked ? "enabled" : "disabled";
+  localStorage.setItem("darkTheme", currentDarkTheme);
+  applyDarkTheme();
+}
+
+function applyDarkTheme() {
+  const isDark = (currentDarkTheme === "enabled");
+  if (isDark) {
+    document.documentElement.style.setProperty('--card-bg', 'rgba(15, 23, 42, 0.45)');
+    document.documentElement.style.setProperty('--card-border', 'rgba(255, 255, 255, 0.08)');
+    document.documentElement.style.setProperty('--card-hover-bg', 'rgba(15, 23, 42, 0.6)');
+  } else {
+    document.documentElement.style.removeProperty('--card-bg');
+    document.documentElement.style.removeProperty('--card-border');
+    document.documentElement.style.removeProperty('--card-hover-bg');
+  }
+}
+
+// Share Action
+function shareWeatherUrl() {
+  if (!currentWeatherData) return;
+  const shareUrl = `${window.location.origin}${window.location.pathname}?city=${encodeURIComponent(currentWeatherData.name)}`;
+  
+  if (navigator.share) {
+    navigator.share({
+      title: `Weather in ${currentWeatherData.name}`,
+      text: `Check out the current weather in ${currentWeatherData.name}: ${Math.round(currentWeatherData.main.temp)}°C, ${currentWeatherData.weather[0].description}`,
+      url: shareUrl
+    }).catch(err => console.error("Error sharing:", err));
+  } else {
+    navigator.clipboard.writeText(shareUrl).then(() => {
+      showShareToast();
+    }).catch(err => {
+      alert(`Copy this URL to share: ${shareUrl}`);
+    });
+  }
+}
+
+function showShareToast() {
+  let toast = document.querySelector(".toast-notification");
+  if (!toast) {
+    toast = document.createElement("div");
+    toast.className = "toast-notification";
+    toast.innerHTML = `
+      <i data-lucide="check" class="toast-icon"></i>
+      <span>Link copied to clipboard!</span>
+    `;
+    document.body.appendChild(toast);
+    if (typeof lucide !== "undefined") {
+      lucide.createIcons();
+    }
+  }
+  
+  toast.offsetHeight; // force reflow
+  toast.classList.add("show");
+  
+  setTimeout(() => {
+    toast.classList.remove("show");
+  }, 2000);
+}
+
 // 12. Error Notifications Panel
 
 function showError(customText) {
+  stopSkeletonLoading();
   errorMessageCard.classList.remove("hidden");
   if (customText) {
     errorMessageCard.querySelector("p").textContent = customText;
@@ -925,10 +1477,25 @@ function generateHumidityModalContent() {
   // Absolute moisture approximation (grams of water vapor per m3 of air)
   const absoluteHum = (6.112 * Math.exp((17.67 * tempC) / (243.5 + tempC)) * hum * 2.1674) / (273.15 + tempC);
   
+  // Apparent temperature ranges calculation
+  let minApparent = currentWeatherData.main.feels_like;
+  let maxApparent = currentWeatherData.main.feels_like;
+  
+  if (currentForecastData && currentForecastData.hourly && currentForecastData.hourly.apparent_temperature) {
+    const hourlyApp = currentForecastData.hourly.apparent_temperature;
+    const todayHourlyApp = hourlyApp.slice(0, 24);
+    minApparent = Math.min(...todayHourlyApp);
+    maxApparent = Math.max(...todayHourlyApp);
+  }
+  
+  const dispMinApp = isCelsius ? Math.round(minApparent) : Math.round(minApparent * 9/5 + 32);
+  const dispMaxApp = isCelsius ? Math.round(maxApparent) : Math.round(maxApparent * 9/5 + 32);
+  const dispCurrentApp = isCelsius ? Math.round(currentWeatherData.main.feels_like) : Math.round(currentWeatherData.main.feels_like * 9/5 + 32);
+  
   return `
     <div class="modal-title">
       <i data-lucide="droplets" class="color-humidity"></i>
-      <span>Humidity Deep-Dive</span>
+      <span>Humidity & Apparent Temperature</span>
     </div>
     <div class="humidity-details-wrapper">
       <div class="humidity-metrics-grid">
@@ -939,6 +1506,14 @@ function generateHumidityModalContent() {
         <div class="humidity-subcard">
           <span class="humidity-subval">${dispDewPoint}${unitStr}</span>
           <span class="humidity-sublabel">Dew Point</span>
+        </div>
+        <div class="humidity-subcard">
+          <span class="humidity-subval">${dispCurrentApp}${unitStr}</span>
+          <span class="humidity-sublabel">Current Feels-Like</span>
+        </div>
+        <div class="humidity-subcard">
+          <span class="humidity-subval">${dispMinApp}${unitStr} / ${dispMaxApp}${unitStr}</span>
+          <span class="humidity-sublabel">Min / Max Feels-Like</span>
         </div>
         <div class="humidity-subcard" style="grid-column: span 2;">
           <span class="humidity-subval">${absoluteHum.toFixed(2)} g/m³</span>
@@ -992,7 +1567,9 @@ function generateWindModalContent() {
   else if (speedKmh < 62) { force = 7; forceDesc = "Near Gale"; }
   else if (speedKmh < 75) { force = 8; forceDesc = "Gale"; }
   else if (speedKmh < 89) { force = 9; forceDesc = "Strong Gale"; }
-  else { force = 10; forceDesc = "Storm Force"; }
+  else if (speedKmh < 103) { force = 10; forceDesc = "Storm"; }
+  else if (speedKmh < 118) { force = 11; forceDesc = "Violent Storm"; }
+  else { force = 12; forceDesc = "Hurricane"; }
 
   return `
     <div class="modal-title">
@@ -1049,6 +1626,92 @@ function generatePressureModalContent() {
     desc = "High Pressure System. Clear skies, cool dry air, and calm weather conditions dominate this atmospheric state.";
   }
   
+  let pressures = [press, press, press]; // default fallback
+  let trendText = "Stable";
+  let trendIcon = "arrow-right";
+  let sparklineHtml = "";
+  
+  if (currentForecastData && currentForecastData.hourly && currentForecastData.hourly.pressure_msl) {
+    const hourlyTimes = currentForecastData.hourly.time;
+    const hourlyPressures = currentForecastData.hourly.pressure_msl;
+    
+    // Find closest index matching current time
+    const nowMs = Date.now();
+    let closestIndex = 0;
+    let minTimeDiff = Infinity;
+    
+    for (let i = 0; i < hourlyTimes.length; i++) {
+      const itemTimeMs = Date.parse(hourlyTimes[i]);
+      const diff = Math.abs(itemTimeMs - nowMs);
+      if (diff < minTimeDiff) {
+        minTimeDiff = diff;
+        closestIndex = i;
+      }
+    }
+    
+    // Use last 8 hourly readings chronological leading up to current hour (or as many as available)
+    const count = 8;
+    const startIndex = Math.max(0, closestIndex - (count - 1));
+    const sliceEnd = closestIndex + 1;
+    const lastPressures = hourlyPressures.slice(startIndex, sliceEnd);
+    
+    const pCurrent = Math.round(hourlyPressures[closestIndex]) || press;
+    const pStart = Math.round(hourlyPressures[startIndex]) || press;
+    
+    pressures = lastPressures.map(v => Math.round(v));
+    
+    // Compute trend text and icon
+    const diffTotal = pCurrent - pStart;
+    if (diffTotal > 1) {
+      trendText = "Rising";
+      trendIcon = "trending-up";
+    } else if (diffTotal < -1) {
+      trendText = "Falling";
+      trendIcon = "trending-down";
+    } else {
+      trendText = "Stable";
+      trendIcon = "arrow-right";
+    }
+    
+    // Compute sparkline points inside a 100x30 SVG box.
+    const minP = Math.min(...pressures);
+    const maxP = Math.max(...pressures);
+    const pRange = maxP === minP ? 2 : maxP - minP;
+    
+    const mapY = (val) => 25 - ((val - minP) / pRange) * 20;
+    
+    let dPath = "";
+    let pointsHtml = "";
+    pressures.forEach((p, idx) => {
+      const x = 5 + idx * (90 / (pressures.length - 1));
+      const y = mapY(p);
+      if (idx === 0) {
+        dPath += `M ${x},${y}`;
+      } else {
+        dPath += ` L ${x},${y}`;
+      }
+      pointsHtml += `<circle cx="${x}" cy="${y}" r="2" fill="currentColor" />`;
+    });
+    
+    let sparklineStroke = "#2ecc71"; // green for stable
+    if (trendText === "Falling") sparklineStroke = "#e74c3c"; // red for falling
+    else if (trendText === "Rising") sparklineStroke = "#3498db"; // blue for rising
+    
+    sparklineHtml = `
+      <div class="pressure-sparkline-container">
+        <span class="label">${pressures.length}-Hour Pressure Trend</span>
+        <svg width="100" height="30" class="pressure-sparkline" viewBox="0 0 100 30" style="color: ${sparklineStroke}">
+          <path d="${dPath}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+          ${pointsHtml}
+        </svg>
+        <div class="pressure-trend-label">
+          <i data-lucide="${trendIcon}" class="trend-icon" style="width: 14px; height: 14px; color: ${sparklineStroke};"></i>
+          <span>${trendText} (${pressures[0]} → ${pressures[pressures.length - 1]} hPa over last ${pressures.length}h)</span>
+        </div>
+      </div>
+    `;
+  }
+  
   return `
     <div class="modal-title">
       <i data-lucide="gauge" class="color-pressure"></i>
@@ -1073,6 +1736,7 @@ function generatePressureModalContent() {
         <p class="barometer-trend-desc">${desc}</p>
       </div>
     </div>
+    ${sparklineHtml}
   `;
 }
 
@@ -1207,4 +1871,29 @@ unitToggle.addEventListener("change", (e) => {
   currentUnit = e.target.checked ? "F" : "C";
   localStorage.setItem("weatherUnit", currentUnit);
   renderWeather();
+});
+
+// 17. Arrow Key Navigation between History Cities
+document.addEventListener("keydown", (e) => {
+  if (document.activeElement === cityInput) return;
+  if (detailsModal && !detailsModal.classList.contains("hidden")) return;
+  if (searchHistory.length <= 1) return;
+  
+  const currentCityName = currentWeatherData ? currentWeatherData.name : "";
+  const currentIndex = searchHistory.findIndex(item => item.name.toLowerCase() === currentCityName.toLowerCase());
+  
+  if (currentIndex === -1) return;
+  
+  let newIndex = currentIndex;
+  if (e.key === "ArrowRight") {
+    newIndex = (currentIndex + 1) % searchHistory.length;
+  } else if (e.key === "ArrowLeft") {
+    newIndex = (currentIndex - 1 + searchHistory.length) % searchHistory.length;
+  } else {
+    return;
+  }
+  
+  const newCity = searchHistory[newIndex].name;
+  cityInput.value = newCity;
+  checkWeather(newCity);
 });

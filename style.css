@@ -1541,3 +1541,476 @@ body.theme-snow .pollutant-progress-track {
     padding: 14px 16px;
   }
 }
+
+/* ==========================================
+   Legend, Moon Phase and Sparkline Styling
+   ========================================== */
+
+/* Chart Legend */
+.chart-legend {
+  display: flex;
+  gap: 20px;
+  justify-content: center;
+  margin-top: 15px;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.legend-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legend-line {
+  width: 16px;
+  height: 3px;
+  display: inline-block;
+  border-radius: 2px;
+}
+
+.temp-legend {
+  background: var(--accent-color);
+}
+
+.uv-legend {
+  border-bottom: 2.5px dashed #e67e22;
+}
+
+/* Moon Phase Widget */
+.moon-phase-container {
+  margin-top: 15px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.15);
+  padding-top: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  animation: fadeIn 0.5s ease both;
+}
+
+body.theme-snow .moon-phase-container {
+  border-top-color: rgba(0, 0, 0, 0.1);
+}
+
+.moon-phase-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.moon-icon-lucide {
+  width: 22px;
+  height: 22px;
+  color: #f1c40f;
+  filter: drop-shadow(0 0 5px rgba(241, 196, 15, 0.4));
+}
+
+.moon-text-block {
+  display: flex;
+  flex-direction: column;
+}
+
+.moon-phase-name {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.moon-label-sub {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  margin-top: 1px;
+}
+
+.moon-phase-right {
+  text-align: right;
+  display: flex;
+  flex-direction: column;
+}
+
+.next-moon-phase-val {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* Pressure Sparkline in Modal */
+.pressure-sparkline-container {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-top: 15px;
+  padding: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  border-radius: 12px;
+  border: 1px solid var(--card-border);
+}
+
+body.theme-snow .pressure-sparkline-container {
+  background: rgba(0, 0, 0, 0.02);
+}
+
+.pressure-sparkline {
+  overflow: visible;
+  margin: 10px 0;
+}
+
+.pressure-trend-label {
+  font-size: 0.85rem;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-primary);
+}
+
+/* ==========================================
+   Header controls, Skeletons, and Pin Styling
+   ========================================== */
+
+.header-controls {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+}
+
+.dark-mode-toggle-container {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.toggle-icon-sun {
+  width: 16px;
+  height: 16px;
+  color: #f1c40f;
+}
+
+.toggle-icon-moon {
+  width: 16px;
+  height: 16px;
+  color: #95a5a6;
+}
+
+/* Share Button */
+.btn-share {
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  color: var(--text-primary);
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.25s ease;
+}
+
+.btn-share:hover {
+  background: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.3);
+  transform: scale(1.05);
+}
+
+body.theme-snow .btn-share {
+  background: rgba(0, 0, 0, 0.05);
+  border-color: rgba(0, 0, 0, 0.1);
+  color: #1e272c;
+}
+
+body.theme-snow .btn-share:hover {
+  background: rgba(0, 0, 0, 0.1);
+}
+
+/* Skeleton Loading state */
+.skeleton {
+  position: relative;
+  overflow: hidden;
+  border-radius: 20px;
+}
+
+.skeleton::after {
+  content: "";
+  position: absolute;
+  top: 0; left: 0; right: 0; bottom: 0;
+  background: linear-gradient(90deg, 
+    rgba(255, 255, 255, 0.05) 0%, 
+    rgba(255, 255, 255, 0.15) 50%, 
+    rgba(255, 255, 255, 0.05) 100%
+  );
+  background-size: 200% 100%;
+  animation: skeleton-shimmer 1.5s infinite;
+  z-index: 100;
+  pointer-events: none;
+  border-radius: inherit;
+}
+
+body.theme-snow .skeleton::after {
+  background: linear-gradient(90deg, 
+    rgba(0, 0, 0, 0.04) 0%, 
+    rgba(0, 0, 0, 0.09) 50%, 
+    rgba(0, 0, 0, 0.04) 100%
+  );
+  background-size: 200% 100%;
+}
+
+/* Hide nested elements during skeleton phase */
+.skeleton:not(.loaded) > * {
+  opacity: 0.15 !important;
+  pointer-events: none !important;
+}
+
+.skeleton.loaded::after {
+  display: none;
+}
+
+.skeleton:not(.loaded) {
+  min-height: 80px;
+  background: rgba(255, 255, 255, 0.04) !important;
+  border-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+@keyframes skeleton-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+/* Search History Tag Pinning */
+.history-tag {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 8px;
+  padding-right: 8px !important;
+}
+
+.pin-tag-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border-radius: 4px;
+  transition: all 0.2s ease;
+}
+
+.pin-tag-btn:hover {
+  color: #f1c40f;
+  background: rgba(241, 196, 15, 0.15);
+}
+
+.pin-tag-btn.pinned {
+  color: #f1c40f;
+}
+
+.pin-tag-btn svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* Toast Notification for URL sharing */
+.toast-notification {
+  position: fixed;
+  bottom: 30px;
+  left: 50%;
+  transform: translateX(-50%) translateY(100px);
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  backdrop-filter: blur(10px);
+  color: #ffffff;
+  padding: 12px 24px;
+  border-radius: 50px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.3);
+  z-index: 1000;
+  transition: transform 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+}
+
+.toast-notification.show {
+  transform: translateX(-50%) translateY(0);
+}
+
+.toast-icon {
+  width: 16px;
+  height: 16px;
+  color: #2ecc71;
+}
+
+/* Tip Line & Daylight Stats widget styles */
+.weather-tip-line {
+  font-size: 0.82rem;
+  opacity: 0.85;
+  margin-top: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.1);
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+
+body.theme-snow .weather-tip-line {
+  background: rgba(0, 0, 0, 0.04);
+}
+
+.weather-tip-line.hidden {
+  display: none !important;
+}
+
+.daylight-stats-container {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 15px;
+  padding-top: 15px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+body.theme-snow .daylight-stats-container {
+  border-top-color: rgba(0, 0, 0, 0.05);
+}
+
+.daylight-stat-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.daylight-stat-item.align-right {
+  flex-direction: row-reverse;
+  text-align: right;
+}
+
+.daylight-icon-lucide {
+  width: 22px;
+  height: 22px;
+  color: var(--accent-color);
+  opacity: 0.85;
+}
+
+.daylight-text-block {
+  display: flex;
+  flex-direction: column;
+}
+
+.daylight-stat-val {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.daylight-label-sub {
+  font-size: 0.72rem;
+  opacity: 0.7;
+}
+
+/* Temperature Swing Bar */
+.temp-swing-container {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  width: 100%;
+}
+
+.temp-swing-bar {
+  height: 5px;
+  border-radius: 3px;
+  background: #2ecc71; /* Green for small swings */
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  box-shadow: 0 1px 2px rgba(0,0,0,0.1);
+}
+
+.temp-swing-bar.swing-large {
+  background: #e67e22; /* Orange for large swings */
+}
+
+.temp-swing-value {
+  font-size: 0.72rem;
+  font-weight: 600;
+  opacity: 0.8;
+  white-space: nowrap;
+}
+
+/* Precip Legend */
+.precip-legend {
+  background: rgba(52, 152, 219, 0.7) !important;
+  border: 1px dashed #3498db;
+}
+
+/* Fire Risk Widget */
+.fire-risk-widget {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  max-width: 130px;
+}
+
+.fire-risk-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  opacity: 0.9;
+}
+
+.fire-risk-bar-bg {
+  width: 100%;
+  height: 6px;
+  background: rgba(255, 255, 255, 0.15);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.fire-risk-bar-fill {
+  height: 100%;
+  border-radius: 3px;
+  background: #2ecc71; /* Green for Low */
+  transition: width 0.5s ease-in-out, background-color 0.5s ease-in-out;
+}
+
+/* Accessibility */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Reduced Motion Settings */
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    animation-delay: -1ms !important;
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    background-attachment: initial !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
+  }
+  
+  .animate-float,
+  .animate-pulse,
+  .weather-overlay,
+  .bg-gradient-overlay {
+    animation: none !important;
+  }
+}
+
